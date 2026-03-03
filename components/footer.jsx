@@ -1,10 +1,16 @@
+import Link from 'next/link';
+
 export function Footer() {
     return (
-        <footer className="pt-8 pb-6 border-t border-slate-800/60 mt-8">
-            <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-slate-600">
-                <p>Event Contract Arbitrage Dashboard — For informational purposes only. Not financial advice.</p>
-                <p>Data: Polymarket &amp; Kalshi public APIs</p>
-            </div>
+        <footer className="pt-16 pb-12 sm:pt-24 sm:pb-16">
+            <p className="text-sm">
+                <Link
+                    href="https://docs.netlify.com/frameworks/next-js/overview/"
+                    className="decoration-dashed text-primary underline-offset-8"
+                >
+                    Next.js on Netlify
+                </Link>
+            </p>
         </footer>
     );
 }

@@ -1,24 +1,44 @@
+import Image from 'next/image';
+import Link from 'next/link';
+import netlifyLogo from 'public/netlify-logo.svg';
+import githubLogo from 'public/images/github-mark-white.svg';
+
+const navItems = [
+    { linkText: 'Home', href: '/' },
+    { linkText: 'Revalidation', href: '/revalidation' },
+    { linkText: 'Image CDN', href: '/image-cdn' },
+    { linkText: 'Edge Function', href: '/edge' },
+    { linkText: 'Blobs', href: '/blobs' },
+    { linkText: 'Classics', href: '/classics' },
+    { linkText: 'Middleware', href: '/middleware' },
+    { linkText: 'Routing', href: '/routing' }
+];
+
 export function Header() {
     return (
-        <nav className="flex items-center gap-4 pt-6 pb-6 sm:pt-8 sm:pb-8 border-b border-slate-800/60 mb-6">
-            <div className="flex items-center gap-3">
-                <div className="w-8 h-8 rounded-lg bg-teal-500/20 flex items-center justify-center">
-                    <svg viewBox="0 0 24 24" fill="none" className="w-5 h-5 text-teal-400" stroke="currentColor" strokeWidth="2">
-                        <path d="M3 3v18h18" strokeLinecap="round" strokeLinejoin="round" />
-                        <path d="M7 16l4-8 4 4 5-10" strokeLinecap="round" strokeLinejoin="round" />
-                    </svg>
-                </div>
-                <div>
-                    <h1 className="text-lg font-bold text-white !text-lg tracking-tight">Event Contract Dashboard</h1>
-                    <p className="text-xs text-slate-500">Polymarket + Kalshi Arbitrage</p>
-                </div>
-            </div>
-            <div className="ml-auto flex items-center gap-3">
-                <span className="hidden sm:inline-flex items-center gap-1.5 text-xs text-slate-500">
-                    <span className="w-2 h-2 rounded-full bg-emerald-500 animate-pulse" />
-                    Live
-                </span>
-            </div>
+        <nav className="flex flex-wrap items-center gap-4 pt-6 pb-12 sm:pt-12 md:pb-24">
+            <Link href="/">
+                <Image src={netlifyLogo} alt="Netlify logo" />
+            </Link>
+            {!!navItems?.length && (
+                <ul className="flex flex-wrap gap-x-4 gap-y-1">
+                    {navItems.map((item, index) => (
+                        <li key={index}>
+                            <Link href={item.href} className="inline-flex px-1.5 py-1 sm:px-3 sm:py-2">
+                                {item.linkText}
+                            </Link>
+                        </li>
+                    ))}
+                </ul>
+            )}
+            <Link
+                href="https://github.com/netlify-templates/next-platform-starter"
+                target="_blank"
+                rel="noopener noreferrer"
+                className="ml-auto"
+            >
+                <Image src={githubLogo} alt="GitHub logo" className="w-7" />
+            </Link>
         </nav>
     );
 }
