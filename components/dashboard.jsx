@@ -3,14 +3,16 @@
 import { useState, useEffect, useCallback } from 'react';
 import { analyzeArbitrage } from '../lib/analysis';
 
-const TABS = ['opportunities', 'spread', 'liquidity', 'resolution', 'returns', 'risk'];
+const TABS = ['opportunities', 'markets', 'smartmoney', 'spread', 'liquidity', 'resolution', 'returns', 'risk'];
 const TAB_LABELS = {
-  opportunities: 'Arbitrage Opportunities',
+  opportunities: 'Arbitrage',
+  markets: 'Markets',
+  smartmoney: 'Smart Money',
   spread: 'Spread Analysis',
   liquidity: 'Liquidity',
-  resolution: 'Resolution Alignment',
-  returns: 'Returns & Horizon',
-  risk: 'Risk Assessment',
+  resolution: 'Resolution',
+  returns: 'Returns',
+  risk: 'Risk',
 };
 
 export default function Dashboard() {
@@ -21,6 +23,8 @@ export default function Dashboard() {
   const [selectedOpp, setSelectedOpp] = useState(null);
   const [lastRefresh, setLastRefresh] = useState(null);
   const [autoRefresh, setAutoRefresh] = useState(false);
+  const [orderFlow, setOrderFlow] = useState(null);
+  const [orderFlowLoading, setOrderFlowLoading] = useState(false);
 
   const fetchData = useCallback(async () => {
     setLoading(true);
@@ -31,16 +35,14 @@ export default function Dashboard() {
         fetch('/api/kalshi'),
       ]);
 
-      if (!polyRes.ok || !kalshiRes.ok) {
+      const polyData = polyRes.ok ? await polyRes.json() : [];
+      const kalshiData = kalshiRes.ok ? await kalshiRes.json() : [];
+
+      if (!polyRes.ok && !kalshiRes.ok) {
         throw new Error(
-          `API error: Polymarket ${polyRes.status}, Kalshi ${kalshiRes.status}`
+          `Both APIs failed: Polymarket ${polyRes.status}, Kalshi ${kalshiRes.status}`
         );
       }
-
-      const [polyData, kalshiData] = await Promise.all([
-        polyRes.json(),
-        kalshiRes.json(),
-      ]);
 
       const polyMarkets = Array.isArray(polyData) ? polyData : polyData.data || polyData.markets || [];
       const kalshiMarkets = Array.isArray(kalshiData) ? kalshiData : kalshiData.data || kalshiData.markets || [];
@@ -58,20 +60,39 @@ export default function Dashboard() {
     }
   }, [selectedOpp]);
 
+  const fetchOrderFlow = useCallback(async () => {
+    setOrderFlowLoading(true);
+    try {
+      const res = await fetch('/api/polymarket/trades?limit=200');
+      if (res.ok) {
+        const flowData = await res.json();
+        setOrderFlow(flowData);
+      }
+    } catch {
+      // silently fail - order flow is supplementary
+    } finally {
+      setOrderFlowLoading(false);
+    }
+  }, []);
+
   useEffect(() => {
     fetchData();
+    fetchOrderFlow();
   }, []);
 
   useEffect(() => {
     if (!autoRefresh) return;
-    const interval = setInterval(fetchData, 30000);
+    const interval = setInterval(() => {
+      fetchData();
+      fetchOrderFlow();
+    }, 30000);
     return () => clearInterval(interval);
-  }, [autoRefresh, fetchData]);
+  }, [autoRefresh, fetchData, fetchOrderFlow]);
 
   return (
     <div className="flex flex-col gap-6">
       {/* Stats Bar */}
-      <StatsBar data={data} loading={loading} lastRefresh={lastRefresh} />
+      <StatsBar data={data} loading={loading} lastRefresh={lastRefresh} orderFlow={orderFlow} />
 
       {/* Controls */}
       <div className="flex flex-wrap items-center justify-between gap-3">
@@ -101,7 +122,7 @@ export default function Dashboard() {
             Auto-refresh (30s)
           </label>
           <button
-            onClick={fetchData}
+            onClick={() => { fetchData(); fetchOrderFlow(); }}
             disabled={loading}
             className="btn text-xs !py-1.5 !px-3"
           >
@@ -128,6 +149,14 @@ export default function Dashboard() {
           selectedOpp={selectedOpp}
           onSelect={setSelectedOpp}
         />
+      )}
+
+      {activeTab === 'markets' && (
+        <MarketsOverview data={data} loading={loading} />
+      )}
+
+      {activeTab === 'smartmoney' && (
+        <SmartMoneyPanel orderFlow={orderFlow} loading={orderFlowLoading} onRefresh={fetchOrderFlow} />
       )}
 
       {activeTab === 'spread' && (
@@ -160,10 +189,11 @@ export default function Dashboard() {
 
 /* ── Stats Bar ─────────────────────────────────────────────────── */
 
-function StatsBar({ data, loading, lastRefresh }) {
+function StatsBar({ data, loading, lastRefresh, orderFlow }) {
   const stats = data?.summary || {};
+  const flowLevel = orderFlow?.analysis?.informedLevel;
   return (
-    <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
+    <div className="grid grid-cols-2 sm:grid-cols-5 gap-3">
       <StatCard label="Matched Markets" value={loading ? '...' : stats.totalMatches ?? 0} />
       <StatCard
         label="Arb Opportunities"
@@ -178,6 +208,12 @@ function StatsBar({ data, loading, lastRefresh }) {
         label="Markets Scanned"
         value={loading ? '...' : `${stats.polymarketsScanned ?? 0} / ${stats.kalshiScanned ?? 0}`}
         sublabel={lastRefresh ? `Updated ${lastRefresh.toLocaleTimeString()}` : ''}
+      />
+      <StatCard
+        label="Smart Money"
+        value={flowLevel ? flowLevel.toUpperCase() : '...'}
+        highlight={flowLevel === 'high'}
+        sublabel={orderFlow?.analysis?.available ? `Score: ${orderFlow.analysis.informedScore}/100` : ''}
       />
     </div>
   );
@@ -195,12 +231,318 @@ function StatCard({ label, value, sublabel, highlight }) {
   );
 }
 
+/* ── Markets Overview ──────────────────────────────────────────── */
+
+function MarketsOverview({ data, loading }) {
+  if (loading) return <LoadingState message="Fetching markets..." />;
+  if (!data) return <EmptyState message="No data available." />;
+
+  const polyMarkets = data.polyTopMarkets || [];
+  const kalshiMarkets = data.kalshiTopMarkets || [];
+
+  return (
+    <div className="grid gap-4 md:grid-cols-2">
+      <Panel title={`Polymarket Top Markets (${data.summary?.polymarketsScanned ?? 0} scanned)`}>
+        {polyMarkets.length === 0 ? (
+          <div className="text-slate-500 text-sm text-center py-4">No Polymarket data available</div>
+        ) : (
+          <div className="space-y-1.5 max-h-[500px] overflow-auto">
+            {polyMarkets.map((m) => (
+              <MarketRow key={m.id} market={m} />
+            ))}
+          </div>
+        )}
+      </Panel>
+
+      <Panel title={`Kalshi Top Markets (${data.summary?.kalshiScanned ?? 0} scanned)`}>
+        {kalshiMarkets.length === 0 ? (
+          <div className="text-slate-500 text-sm text-center py-4">No Kalshi data available</div>
+        ) : (
+          <div className="space-y-1.5 max-h-[500px] overflow-auto">
+            {kalshiMarkets.map((m) => (
+              <MarketRow key={m.id} market={m} />
+            ))}
+          </div>
+        )}
+      </Panel>
+    </div>
+  );
+}
+
+function MarketRow({ market }) {
+  return (
+    <div className="flex items-center gap-3 p-2 rounded hover:bg-slate-700/30 text-sm">
+      <div className="flex-1 min-w-0">
+        <div className="text-slate-200 truncate">{market.title}</div>
+        <div className="text-xs text-slate-500 mt-0.5">
+          Vol: {formatUSD(market.volume)} | Liq: {formatUSD(market.liquidity)}
+        </div>
+      </div>
+      <div className="text-right shrink-0">
+        {market.yesPrice != null ? (
+          <div className="flex gap-3 items-center">
+            <span className="text-emerald-400 font-mono text-xs">
+              YES {(market.yesPrice * 100).toFixed(1)}¢
+            </span>
+            {market.noPrice != null && (
+              <span className="text-red-400 font-mono text-xs">
+                NO {(market.noPrice * 100).toFixed(1)}¢
+              </span>
+            )}
+          </div>
+        ) : (
+          <span className="text-slate-500 text-xs">No price</span>
+        )}
+      </div>
+    </div>
+  );
+}
+
+/* ── Smart Money Panel ─────────────────────────────────────────── */
+
+function SmartMoneyPanel({ orderFlow, loading, onRefresh }) {
+  if (loading && !orderFlow) return <LoadingState message="Analyzing order flow..." />;
+
+  if (!orderFlow || !orderFlow.analysis?.available) {
+    return (
+      <div className="space-y-4">
+        <EmptyState message="Order flow data is loading or unavailable. This feature analyzes recent Polymarket trades to detect informed trading patterns." />
+        <div className="text-center">
+          <button onClick={onRefresh} className="btn text-xs !py-1.5 !px-3">
+            Retry
+          </button>
+        </div>
+      </div>
+    );
+  }
+
+  const a = orderFlow.analysis;
+
+  return (
+    <div className="grid gap-4 md:grid-cols-2">
+      {/* Informed Flow Score */}
+      <div className="md:col-span-2">
+        <Panel title="Informed Order Flow Analysis">
+          <div className="grid grid-cols-2 sm:grid-cols-5 gap-4 text-center">
+            <div>
+              <div className={`text-4xl font-bold ${a.informedLevel === 'high' ? 'text-emerald-400' : a.informedLevel === 'medium' ? 'text-yellow-400' : 'text-slate-400'}`}>
+                {a.informedScore}
+              </div>
+              <div className="text-xs text-slate-400 mt-1">Informed Score</div>
+            </div>
+            <div>
+              <div className="text-2xl font-bold text-white">{a.totalTrades}</div>
+              <div className="text-xs text-slate-400 mt-1">Total Trades</div>
+            </div>
+            <div>
+              <div className="text-2xl font-bold text-white">{a.uniqueTraders}</div>
+              <div className="text-xs text-slate-400 mt-1">Unique Traders</div>
+            </div>
+            <div>
+              <div className="text-2xl font-bold text-white">{formatUSD(a.totalVolume)}</div>
+              <div className="text-xs text-slate-400 mt-1">Total Volume</div>
+            </div>
+            <div>
+              <div className={`text-2xl font-bold ${a.buyRatio > 0.6 ? 'text-emerald-400' : a.buyRatio < 0.4 ? 'text-red-400' : 'text-slate-300'}`}>
+                {(a.buyRatio * 100).toFixed(0)}%
+              </div>
+              <div className="text-xs text-slate-400 mt-1">Buy Ratio</div>
+            </div>
+          </div>
+        </Panel>
+      </div>
+
+      {/* Signals */}
+      <Panel title="Flow Signals">
+        {a.signals.length === 0 ? (
+          <div className="text-slate-500 text-sm text-center py-4">No strong signals detected</div>
+        ) : (
+          <div className="space-y-2">
+            {a.signals.map((signal, i) => (
+              <div
+                key={i}
+                className={`p-3 rounded text-sm border ${
+                  signal.severity === 'high'
+                    ? 'bg-emerald-900/20 border-emerald-700/40 text-emerald-300'
+                    : 'bg-yellow-900/20 border-yellow-700/40 text-yellow-300'
+                }`}
+              >
+                <div className="flex items-center gap-2 mb-1">
+                  <span className="font-medium uppercase text-xs">[{signal.type.replace('_', ' ')}]</span>
+                  <SignalBadge severity={signal.severity} />
+                </div>
+                <div>{signal.message}</div>
+                {signal.detail && <div className="text-xs mt-1 opacity-70">{signal.detail}</div>}
+              </div>
+            ))}
+          </div>
+        )}
+      </Panel>
+
+      {/* Buy/Sell Flow Visualization */}
+      <Panel title="Order Flow Balance">
+        <div className="space-y-4">
+          <div>
+            <div className="flex justify-between text-xs text-slate-400 mb-1">
+              <span>Buys ({a.buyCount})</span>
+              <span>Sells ({a.sellCount})</span>
+            </div>
+            <div className="h-4 rounded-full bg-slate-700 overflow-hidden flex">
+              <div
+                className="h-full bg-emerald-500/70 transition-all"
+                style={{ width: `${a.buyRatio * 100}%` }}
+              />
+              <div
+                className="h-full bg-red-500/70 transition-all"
+                style={{ width: `${(1 - a.buyRatio) * 100}%` }}
+              />
+            </div>
+          </div>
+          <div className="text-center">
+            <span className={`text-lg font-bold ${a.buyRatio > 0.6 ? 'text-emerald-400' : a.buyRatio < 0.4 ? 'text-red-400' : 'text-slate-300'}`}>
+              {a.buyRatio > 0.6 ? 'Bullish Flow' : a.buyRatio < 0.4 ? 'Bearish Flow' : 'Balanced Flow'}
+            </span>
+          </div>
+        </div>
+      </Panel>
+
+      {/* Large Traders */}
+      <div className="md:col-span-2">
+        <Panel title="Top Traders by Volume (Successful/Informed Traders)">
+          {a.largeTraders.length === 0 ? (
+            <div className="text-slate-500 text-sm text-center py-4">No significant traders detected</div>
+          ) : (
+            <div className="overflow-x-auto">
+              <table className="w-full text-sm">
+                <thead>
+                  <tr className="text-xs text-slate-400 uppercase tracking-wider">
+                    <th className="text-left p-2">Trader</th>
+                    <th className="text-right p-2">Volume</th>
+                    <th className="text-center p-2">Trades</th>
+                    <th className="text-right p-2">Buy Vol</th>
+                    <th className="text-right p-2">Sell Vol</th>
+                    <th className="text-right p-2">Avg Price</th>
+                    <th className="text-center p-2">Markets</th>
+                    <th className="text-center p-2">Bias</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {a.largeTraders.map((trader, i) => {
+                    const bias = trader.buyVolume / (trader.buyVolume + trader.sellVolume || 1);
+                    return (
+                      <tr key={i} className="border-t border-slate-700/30">
+                        <td className="p-2 text-slate-200">
+                          <div className="font-medium">{trader.pseudonym || trader.name}</div>
+                        </td>
+                        <td className="p-2 text-right font-mono text-white">{formatUSD(trader.totalSize)}</td>
+                        <td className="p-2 text-center">{trader.tradeCount}</td>
+                        <td className="p-2 text-right font-mono text-emerald-400">{formatUSD(trader.buyVolume)}</td>
+                        <td className="p-2 text-right font-mono text-red-400">{formatUSD(trader.sellVolume)}</td>
+                        <td className="p-2 text-right font-mono">{(trader.avgPrice * 100).toFixed(1)}¢</td>
+                        <td className="p-2 text-center">{trader.markets}</td>
+                        <td className="p-2 text-center">
+                          <span className={`px-2 py-0.5 text-xs rounded font-medium ${
+                            bias > 0.7 ? 'bg-emerald-500/20 text-emerald-400' :
+                            bias < 0.3 ? 'bg-red-500/20 text-red-400' :
+                            'bg-slate-500/20 text-slate-400'
+                          }`}>
+                            {bias > 0.7 ? 'Buyer' : bias < 0.3 ? 'Seller' : 'Mixed'}
+                          </span>
+                        </td>
+                      </tr>
+                    );
+                  })}
+                </tbody>
+              </table>
+            </div>
+          )}
+        </Panel>
+      </div>
+
+      {/* Recent Trades */}
+      <div className="md:col-span-2">
+        <Panel title="Recent Trades">
+          {!orderFlow.trades || orderFlow.trades.length === 0 ? (
+            <div className="text-slate-500 text-sm text-center py-4">No recent trades</div>
+          ) : (
+            <div className="overflow-x-auto max-h-[400px] overflow-y-auto">
+              <table className="w-full text-sm">
+                <thead className="sticky top-0 bg-slate-800">
+                  <tr className="text-xs text-slate-400 uppercase tracking-wider">
+                    <th className="text-left p-2">Market</th>
+                    <th className="text-center p-2">Side</th>
+                    <th className="text-right p-2">Size</th>
+                    <th className="text-right p-2">Price</th>
+                    <th className="text-left p-2">Trader</th>
+                    <th className="text-right p-2">Time</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {orderFlow.trades.map((trade, i) => (
+                    <tr key={i} className="border-t border-slate-700/30">
+                      <td className="p-2 max-w-[200px]">
+                        <div className="text-slate-300 truncate">{trade.title}</div>
+                        <div className="text-xs text-slate-500">{trade.outcome}</div>
+                      </td>
+                      <td className="p-2 text-center">
+                        <span className={`px-2 py-0.5 text-xs rounded font-medium ${
+                          trade.side === 'BUY' ? 'bg-emerald-500/20 text-emerald-400' : 'bg-red-500/20 text-red-400'
+                        }`}>
+                          {trade.side}
+                        </span>
+                      </td>
+                      <td className="p-2 text-right font-mono text-white">${trade.size?.toFixed(2)}</td>
+                      <td className="p-2 text-right font-mono">{(trade.price * 100).toFixed(1)}¢</td>
+                      <td className="p-2 text-slate-400 text-xs">{trade.pseudonym || trade.name || trade.proxyWallet?.slice(0, 10)}</td>
+                      <td className="p-2 text-right text-xs text-slate-500">
+                        {trade.timestamp ? new Date(trade.timestamp * 1000).toLocaleTimeString() : '—'}
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          )}
+        </Panel>
+      </div>
+    </div>
+  );
+}
+
+function SignalBadge({ severity }) {
+  const colors = {
+    high: 'bg-emerald-500/20 text-emerald-400',
+    medium: 'bg-yellow-500/20 text-yellow-400',
+    low: 'bg-slate-500/20 text-slate-400',
+  };
+  return (
+    <span className={`px-1.5 py-0.5 text-[10px] rounded font-medium uppercase ${colors[severity] || colors.low}`}>
+      {severity}
+    </span>
+  );
+}
+
 /* ── Opportunities Table ───────────────────────────────────────── */
 
 function OpportunitiesTable({ data, loading, selectedOpp, onSelect }) {
   if (loading) return <LoadingState message="Fetching markets and running analysis..." />;
   if (!data || data.opportunities.length === 0) {
-    return <EmptyState message="No matched markets found between Polymarket and Kalshi. Markets are matched by title keyword similarity." />;
+    return (
+      <div className="space-y-4">
+        <div className="p-4 rounded bg-slate-800/60 border border-slate-700/50 text-sm">
+          <div className="text-slate-300 font-medium mb-2">No cross-platform matches found</div>
+          <div className="text-slate-500">
+            Markets are matched by title keyword similarity between Polymarket and Kalshi.
+            Check the <strong>Markets</strong> tab to see individual exchange data, or <strong>Smart Money</strong> for order flow analysis.
+          </div>
+          {data && (
+            <div className="mt-3 text-xs text-slate-500">
+              Scanned {data.summary?.polymarketsScanned ?? 0} Polymarket and {data.summary?.kalshiScanned ?? 0} Kalshi markets
+            </div>
+          )}
+        </div>
+      </div>
+    );
   }
 
   return (
